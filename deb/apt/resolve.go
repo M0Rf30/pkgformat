@@ -183,7 +183,11 @@ type resolution struct {
 	// in selection order.
 	sel      map[string]*pkg
 	selOrder []string
-	emitted  map[*pkg]bool
+	// selAt and emitted hold the undo-log position of each selection and
+	// emit marker, which tells a failure's reads of earlier state from those of
+	// its own.
+	selAt   map[string]int
+	emitted map[*pkg]int
 	order    []*pkg
 	// unresolved are the names nothing in the index covers.
 	unresolved []string
@@ -199,6 +203,11 @@ type resolution struct {
 	// so that an upgraded package is listed after all it may depend on.
 	upgrades    []goal
 	upgradeHead int
+
+	// reads logs the search state looked at, and failed the choices known to
+	// fail: see failMemo.
+	reads  []stateRead
+	failed map[*node][]failMemo
 }
 
 func newResolution(c *Cache) *resolution {
@@ -206,7 +215,9 @@ func newResolution(c *Cache) *resolution {
 		c:       c,
 		native:  c.hostArch,
 		sel:     make(map[string]*pkg),
-		emitted: make(map[*pkg]bool),
+		selAt:   make(map[string]int),
+		emitted: make(map[*pkg]int),
+		failed:  make(map[*node][]failMemo),
 		neg:     make(map[string][]*pkg),
 		instNeg: make(map[string][]*pkg),
 	}
@@ -248,11 +259,26 @@ func negNames(p *pkg) []string {
 // eff is the version that holds a slot at this point of the search: the one
 // selected, else the installed one.
 func (r *resolution) eff(key string) *pkg {
-	if p, ok := r.sel[key]; ok {
+	if p := r.selected(key); p != nil {
 		return p
 	}
 
 	return r.c.installed[key]
+}
+
+// selected is the version selected for a slot, nil for none. Every read of
+// the selections goes through it, so that a failure knows what it saw.
+func (r *resolution) selected(key string) *pkg {
+	p := r.sel[key]
+
+	at := -1
+	if p != nil {
+		at = r.selAt[key]
+	}
+
+	r.reads = append(r.reads, stateRead{kind: readSlot, key: key, val: p, at: at})
+
+	return p
 }
 
 // rollback undoes the search state back to a mark of the undo log.
@@ -264,6 +290,7 @@ func (r *resolution) rollback(mark int) {
 		switch rec.kind {
 		case undoSelect:
 			delete(r.sel, rec.p.slot)
+			delete(r.selAt, rec.p.slot)
 			r.selOrder = r.selOrder[:len(r.selOrder)-1]
 
 			for _, name := range negNames(rec.p) {
@@ -310,7 +337,7 @@ func (r *resolution) solve(list *node) error {
 
 		switch {
 		case g.emit != nil:
-			r.emitted[g.emit] = true
+			r.emitted[g.emit] = len(r.undo)
 			r.order = append(r.order, g.emit)
 			r.undo = append(r.undo, undoRec{kind: undoEmit, p: g.emit})
 		case g.upgrade != nil:
@@ -324,7 +351,7 @@ func (r *resolution) solve(list *node) error {
 			}
 		case r.groupSatisfied(g.group, g.arch(r.native), g.seed):
 		default:
-			done, err := r.choose(g, list.next)
+			done, err := r.chooseOnce(list)
 			if err != nil || done {
 				return err
 			}
@@ -403,6 +430,14 @@ func (r *resolution) choose(g *goal, rest *node) (bool, error) {
 			r.noteUnresolved(g.group[0].Name)
 
 			return false, nil
+		}
+	}
+
+	// Candidates that all failed with one remembered failure failed for a
+	// reason that is not theirs: report it, not this group.
+	if len(causes) > 1 {
+		if causes = distinct(causes); len(causes) == 1 {
+			return false, causes[0]
 		}
 	}
 
@@ -485,6 +520,7 @@ func (r *resolution) install(p *pkg, g *goal, rest *node) (*node, error) {
 	old := r.c.installed[p.slot]
 
 	r.sel[p.slot] = p
+	r.selAt[p.slot] = len(r.undo)
 	r.selOrder = append(r.selOrder, p.slot)
 
 	for _, name := range negNames(p) {
@@ -527,6 +563,8 @@ func (r *resolution) checkDependents(old, p *pkg) ([]goal, error) {
 	affected := append([]string{old.Name}, providedNames(old)...)
 
 	// broken returns the first dependency of q the replacement leaves unmet.
+	// Only a q that mentions an affected name can be: callers test that with
+	// dependsOn first, so that reads of the state stay to the relevant ones.
 	broken := func(q *pkg) (deb.Alternatives, bool) {
 		if q.slot == p.slot {
 			return nil, false
@@ -554,7 +592,7 @@ func (r *resolution) checkDependents(old, p *pkg) ([]goal, error) {
 	var upgrades []goal
 
 	for _, key := range r.instKeys {
-		if _, selected := r.sel[key]; selected {
+		if !dependsOn(r.c.installed[key], affected) || r.selected(key) != nil {
 			continue
 		}
 
@@ -563,13 +601,11 @@ func (r *resolution) checkDependents(old, p *pkg) ([]goal, error) {
 		}
 	}
 
-	for _, key := range r.selOrder {
-		if q := r.sel[key]; r.emitted[q] {
-			if group, ok := broken(q); ok {
-				return nil, &UnsatisfiedError{
-					Package: label(q), Dependency: group.String(),
-					Reason: fmt.Sprintf("%s would replace %s", label(p), label(old)),
-				}
+	for _, q := range r.emittedDependents(old) {
+		if group, ok := broken(q); ok {
+			return nil, &UnsatisfiedError{
+				Package: label(q), Dependency: group.String(),
+				Reason: fmt.Sprintf("%s would replace %s", label(p), label(old)),
 			}
 		}
 	}
@@ -581,7 +617,7 @@ func (r *resolution) checkDependents(old, p *pkg) ([]goal, error) {
 // is neither selected meanwhile nor has its dependency met again.
 func (r *resolution) upgradeNeeded(g *goal) bool {
 	q := g.upgrade
-	if _, selected := r.sel[q.slot]; selected {
+	if r.selected(q.slot) != nil {
 		return false
 	}
 
@@ -629,6 +665,12 @@ func (r *resolution) chooseUpgrade(g *goal, rest *node) (bool, error) {
 		causes = append(causes, err)
 
 		r.rollback(mark)
+	}
+
+	if len(causes) > 1 {
+		if causes = distinct(causes); len(causes) == 1 {
+			return false, causes[0]
+		}
 	}
 
 	reason := fmt.Sprintf("%s would replace the version it needs", label(g.owner))
@@ -746,7 +788,7 @@ func (r *resolution) satisfied(rel *deb.Relation, arch string, checkArch, seed b
 // upgradable reports whether an installed version has a newer one in the
 // index that meets the relation.
 func (r *resolution) upgradable(e *pkg, rel *deb.Relation) bool {
-	if _, selected := r.sel[e.slot]; selected {
+	if r.selected(e.slot) != nil {
 		return false
 	}
 
@@ -782,7 +824,7 @@ func (r *resolution) usable(p *pkg) bool {
 		return false
 	}
 
-	if _, selected := r.sel[p.slot]; selected {
+	if r.selected(p.slot) != nil {
 		return false
 	}
 
@@ -968,7 +1010,7 @@ func (r *resolution) checkConflicts(p *pkg) error {
 
 			if hit != nil {
 				return &ConflictError{
-					Package: label(p), With: label(hit), WithInstalled: r.sel[hit.slot] != hit,
+					Package: label(p), With: label(hit), WithInstalled: r.selected(hit.slot) != hit,
 					Kind: set.kind, Relation: rel.String(),
 				}
 			}
@@ -976,7 +1018,7 @@ func (r *resolution) checkConflicts(p *pkg) error {
 	}
 
 	for _, name := range append([]string{p.Name}, providedNames(p)...) {
-		for _, owners := range [][]*pkg{r.neg[name], r.instNeg[name]} {
+		for _, owners := range [][]*pkg{r.negOwners(name), r.instNeg[name]} {
 			for _, o := range owners {
 				if o.Name == p.Name || r.eff(o.slot) != o {
 					continue
@@ -1005,7 +1047,7 @@ func (r *resolution) reverseConflict(o, p *pkg, name string) error {
 			}
 
 			return &ConflictError{
-				Package: label(p), With: label(o), WithInstalled: r.sel[o.slot] != o,
+				Package: label(p), With: label(o), WithInstalled: r.selected(o.slot) != o,
 				Kind: set.kind, Relation: rel.String(), Reverse: true,
 			}
 		}

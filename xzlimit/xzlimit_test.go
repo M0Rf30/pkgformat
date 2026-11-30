@@ -124,19 +124,37 @@ func mustReader(t *testing.T, b []byte) io.Reader {
 	return r
 }
 
-func TestNewReaderSingleStream(t *testing.T) {
+func TestNewReaderMultiStream(t *testing.T) {
 	good := xzWithDict(t, 8<<20)
+	empty := xzWithPayload(t, 8<<20, nil)
+	pad := make([]byte, 8) // stream padding: multiples of four zero bytes
 
-	got, err := io.ReadAll(mustReader(t, good))
-	if err != nil || string(got) != "hello" {
-		t.Fatalf("single stream: %q, %v", got, err)
+	// Concatenated streams, padding and empty streams read as one, as xz -d.
+	cat := bytes.Join([][]byte{good, pad, empty, good}, nil)
+
+	got, err := io.ReadAll(mustReader(t, cat))
+	if err != nil || string(got) != "hellohello" {
+		t.Fatalf("concatenated streams: %q, %v", got, err)
 	}
 
-	// A second stream with an oversized dictionary must not be decoded.
-	cat := append(append([]byte{}, good...), xzWithDict(t, 512<<20)...)
+	// A later stream with an oversized dictionary must still be rejected.
+	hostile := bytes.Join([][]byte{good, pad, xzWithDict(t, 512<<20)}, nil)
 
-	if _, err := io.ReadAll(mustReader(t, cat)); err == nil {
-		t.Error("concatenated streams accepted")
+	if err := CheckDictCap(hostile); !errors.Is(err, ErrDictTooLarge) {
+		t.Errorf("CheckDictCap later stream: err = %v, want ErrDictTooLarge", err)
+	}
+
+	// Pushed past the eager peek, only the streaming guard can catch it.
+	noise := make([]byte, 4096)
+	rng := rand.New(rand.NewPCG(3, 4))
+	for i := range noise {
+		noise[i] = byte(rng.Uint32())
+	}
+
+	hostile = bytes.Join([][]byte{xzWithPayload(t, 8<<20, noise), xzWithDict(t, 512<<20)}, nil)
+
+	if _, err := io.ReadAll(mustReader(t, hostile)); !errors.Is(err, ErrDictTooLarge) {
+		t.Errorf("NewReader later stream: err = %v, want ErrDictTooLarge", err)
 	}
 }
 

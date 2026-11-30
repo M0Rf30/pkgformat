@@ -17,9 +17,9 @@ const MaxDictSize = 64 << 20
 
 // NewReader returns an xz decoder over br. Every block header of the stream is
 // inspected before the decoder sees it, and a block declaring a dictionary
-// above MaxDictSize is rejected with ErrDictTooLarge. The decoder is limited to
-// a single stream (trailing data or a second stream is an error), because the
-// decoder raises its dictionary to whatever each later stream or block declares.
+// above MaxDictSize is rejected with ErrDictTooLarge. Concatenated streams and
+// stream padding are read as one, as `xz -d` does: the scanner walks each
+// stream's index and footer and vets the blocks of every later stream too.
 func NewReader(br *bufio.Reader) (io.Reader, error) {
 	// Vet the first block eagerly so a hostile header fails here, not on first Read.
 	head, _ := br.Peek(maxHeaderPeek) // a short peek is left for the decoder to reject
@@ -27,13 +27,16 @@ func NewReader(br *bufio.Reader) (io.Reader, error) {
 		return nil, err
 	}
 
-	return xz.ReaderConfig{SingleStream: true}.NewReader(&guard{r: br, s: newScanner()})
+	return xz.ReaderConfig{}.NewReader(&guard{r: br, s: newScanner()})
 }
 
 // ErrDictTooLarge is returned for an xz stream declaring an oversized dictionary.
 var ErrDictTooLarge = errors.New("xz dictionary size exceeds limit")
 
-var errXZHeader = errors.New("invalid xz block header")
+var (
+	errXZHeader   = errors.New("invalid xz block header")
+	errXZUnvetted = errors.New("xz: data after an unparseable header")
+)
 
 // maxHeaderPeek covers the stream header plus the largest block header
 // ((255+1)*4 bytes).
@@ -44,10 +47,10 @@ const (
 	xzFilterLZMA2     = 0x21
 )
 
-// CheckDictCap walks the blocks of the (first) xz stream in raw and rejects it
+// CheckDictCap walks the blocks of the xz streams in raw and rejects them
 // when any block's LZMA2 filter declares a dictionary larger than MaxDictSize.
-// Anything it cannot parse is left to the decoder to reject. It does not
-// inspect further streams; use NewReader for untrusted streaming input.
+// Anything it cannot parse is left to the decoder to reject; use NewReader for
+// untrusted streaming input.
 func CheckDictCap(raw []byte) error {
 	s := newScanner()
 
@@ -62,6 +65,12 @@ type guard struct {
 }
 
 func (g *guard) Read(p []byte) (int, error) {
+	// A scanner that gave up cannot vet what follows: the decoder should
+	// already have rejected the data it gave up on, so refuse to go on.
+	if g.s.st == stDone {
+		return 0, errXZUnvetted
+	}
+
 	n, err := g.r.Read(p)
 	if n > 0 {
 		if serr := g.s.feed(p[:n]); serr != nil {
@@ -80,8 +89,10 @@ const (
 	stBlockHeader                   // rest of the block header
 	stChunkControl                  // LZMA2 control byte
 	stChunkHeader                   // LZMA2 chunk header after the control byte
+	stIndexVarint                   // one byte of an index varint
+	stStreamPad                     // stream padding, or the next stream header
 	stSkip                          // discard skip bytes, then go to after
-	stDone                          // index reached or unparseable: decoder takes over
+	stDone                          // unparseable: decoder takes over and rejects it
 )
 
 // scanner is a streaming parser that tracks block boundaries of one xz stream.
@@ -98,7 +109,16 @@ type scanner struct {
 	hdrLen   int   // current block header size
 	blockLen int64 // block header + compressed bytes seen so far
 	ctl      byte  // current LZMA2 control byte
+
+	indexLen  int64  // index bytes seen so far
+	varints   uint64 // index record varints still to read
+	varVal    uint64 // value of the current varint so far
+	varLen    uint   // bits of the current varint so far
+	countRead bool   // the index record count has been read
 }
+
+// xzStreamFooterLen is the size of the stream footer after the index CRC32.
+const xzStreamFooterLen = 12
 
 func newScanner() scanner {
 	return scanner{st: stStreamHeader, want: xzStreamHeaderLen}
@@ -128,7 +148,7 @@ func (s *scanner) feed(p []byte) error {
 			}
 
 			continue
-		case stBlockFirst, stChunkControl:
+		case stBlockFirst, stChunkControl, stIndexVarint, stStreamPad:
 			s.buf = append(s.buf[:0], p[0])
 			p = p[1:]
 		default:
@@ -163,8 +183,9 @@ func (s *scanner) step() error {
 		s.checkLen = n
 		s.st = stBlockFirst
 	case stBlockFirst:
-		if s.buf[0] == 0 { // index: no more blocks
-			s.st = stDone
+		if s.buf[0] == 0 { // index: no more blocks in this stream
+			s.indexLen, s.varVal, s.varLen, s.countRead = 1, 0, 0, false
+			s.st = stIndexVarint
 
 			return nil
 		}
@@ -207,6 +228,13 @@ func (s *scanner) step() error {
 		default:
 			s.st = stDone // invalid control byte: the decoder rejects it
 		}
+	case stIndexVarint:
+		s.stepIndex()
+	case stStreamPad:
+		if b := s.buf[0]; b != 0 { // the next stream's header begins
+			s.gather(stStreamHeader, xzStreamHeaderLen)
+			s.buf = append(s.buf, b)
+		}
 	case stChunkHeader:
 		var data int64
 
@@ -221,6 +249,49 @@ func (s *scanner) step() error {
 	}
 
 	return nil
+}
+
+// stepIndex consumes one index varint byte. The first varint is the record
+// count; each record holds two. After the last one the index padding, its
+// CRC32 and the stream footer are skipped, and stream padding may follow.
+func (s *scanner) stepIndex() {
+	b := s.buf[0]
+	s.indexLen++
+
+	if s.varLen < 63 {
+		s.varVal |= uint64(b&0x7f) << s.varLen
+	}
+
+	s.varLen += 7
+
+	if b&0x80 != 0 {
+		if s.varLen >= 7*binary.MaxVarintLen64 {
+			s.st = stDone // malformed: the decoder rejects it
+		}
+
+		return
+	}
+
+	v := s.varVal
+	s.varVal, s.varLen = 0, 0
+
+	if !s.countRead {
+		s.countRead = true
+		if v > 1<<62 {
+			s.st = stDone // impossible record count: the decoder rejects it
+
+			return
+		}
+
+		s.varints = 2 * v
+	} else {
+		s.varints--
+	}
+
+	if s.varints == 0 {
+		pad := (4 - s.indexLen%4) % 4
+		s.skipThen(pad+4+xzStreamFooterLen, stStreamPad)
+	}
 }
 
 // checkBlockHeader parses a whole block header (size byte included) and
