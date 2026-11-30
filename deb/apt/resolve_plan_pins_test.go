@@ -2,6 +2,8 @@ package apt
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -212,6 +214,28 @@ func TestPlanMalformedRequest(t *testing.T) {
 	_, err := c.Plan(PlanRequest{Install: []string{"a (>= "}}, PlanOptions{})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, deb.ErrInvalidControlFormat)
+}
+
+func TestPlanBudgetLargeCache(t *testing.T) {
+	if testing.Short() {
+		t.Skip("loads a cache larger than DefaultPlanSteps")
+	}
+
+	// Scanning the cache is not resolver work: a plan for one package with
+	// no dependencies fits the default budget whatever the cache size.
+	var b strings.Builder
+
+	b.WriteString(stanza("hello", "1"))
+
+	for i := range DefaultPlanSteps + 1000 {
+		fmt.Fprintf(&b, "Package: filler%d\nVersion: 1\nArchitecture: amd64\n\n", i)
+	}
+
+	c := cacheWithStatus(t, b.String(), "")
+
+	got, err := c.Plan(PlanRequest{Install: []string{"hello"}}, PlanOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"install hello=1"}, planNames(got))
 }
 
 func TestPlanBudget(t *testing.T) {

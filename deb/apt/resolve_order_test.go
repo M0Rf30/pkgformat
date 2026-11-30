@@ -196,10 +196,18 @@ func TestPlanFixBrokenLimit(t *testing.T) {
 	c := cacheWithStatus(t, stanza("b", "1")+stanza("c", "1", "Depends: d"),
 		installedStanza("a", "1", "Depends: b | z")+installedStanza("e", "1", "Depends: nothere"))
 
-	for steps := 1; steps <= 17; steps++ {
+	steps := 1
+
+	for ; ; steps++ {
 		_, err := c.Plan(PlanRequest{FixBroken: true}, PlanOptions{MaxSteps: steps})
+		if err == nil {
+			break
+		}
+
 		require.ErrorIs(t, err, ErrResolveLimit, "%d steps", steps)
 	}
+
+	require.Greater(t, steps, 2, "the repair should need several steps")
 
 	got, err := c.Plan(PlanRequest{FixBroken: true}, PlanOptions{})
 	require.NoError(t, err)

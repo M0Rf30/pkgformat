@@ -328,10 +328,6 @@ func (r *resolver) resolveInternal(brokenFix bool) error {
 		change = false
 
 		for _, key := range plist {
-			if e.tick() {
-				return ErrResolveLimit
-			}
-
 			s, ok := e.st[key]
 			if !ok {
 				continue
@@ -341,6 +337,12 @@ func (r *resolver) resolveInternal(brokenFix bool) error {
 
 			if s.inst == nil || !e.instBroken(s) {
 				continue
+			}
+
+			// Only broken packages count as work: the scan itself is bounded
+			// by the rounds and the cache size, not by the index.
+			if e.tick() {
+				return ErrResolveLimit
 			}
 
 			if r.investigate(s, counter, brokenFix) {
@@ -736,13 +738,13 @@ func (r *resolver) resolveByKeep() error {
 		restart = false
 
 		for ki, key := range plist {
-			if e.tick() {
-				return ErrResolveLimit
-			}
-
 			s, ok := e.st[key]
 			if !ok || s.inst == nil || !r.instOrNewPolicyBroken(s) {
 				continue
+			}
+
+			if e.tick() {
+				return ErrResolveLimit
 			}
 
 			if !s.protect {
