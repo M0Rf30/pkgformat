@@ -659,27 +659,63 @@ func TestResolveDeterministicAcrossFileOrder(t *testing.T) {
 func TestResolveStepLimit(t *testing.T) {
 	t.Parallel()
 
-	// Thirty independent choices and a dependency that cannot be met: apt's
-	// own solver would give up too, ours must end.
+	// Thirty choices that all bear on a dependency that cannot be met: every
+	// choice Conflicts with zz, so each combination fails differently and
+	// the search must end.
 	var (
 		index strings.Builder
 		seeds []string
 	)
 
 	for i := range 30 {
-		index.WriteString(stanza(fmt.Sprintf("x%da", i), "1"))
-		index.WriteString(stanza(fmt.Sprintf("x%db", i), "1"))
+		index.WriteString(stanza(fmt.Sprintf("x%da", i), "1", "Conflicts: zz"))
+		index.WriteString(stanza(fmt.Sprintf("x%db", i), "1", "Conflicts: zz"))
 
 		seeds = append(seeds, fmt.Sprintf("x%da | x%db", i, i))
 	}
 
 	index.WriteString(stanza("zz", "1"))
-	index.WriteString(stanza("last", "1", "Depends: zz (>= 9)"))
+	index.WriteString(stanza("last", "1", "Depends: zz"))
 
 	c := cacheWithStatus(t, index.String(), "")
 
 	_, _, err := c.ResolveDeps(append(seeds, "last"))
 	require.ErrorIs(t, err, ErrResolveLimit)
+}
+
+func TestResolveUnsatisfiedAfterUnrelatedChoices(t *testing.T) {
+	t.Parallel()
+
+	// Choices that have nothing to do with a dependency that cannot be met
+	// must not be retried: the dependency is reported, not the step limit.
+	var (
+		index strings.Builder
+		seeds []string
+	)
+
+	for i := range 40 {
+		index.WriteString(stanza(fmt.Sprintf("tool%d", i), "1"))
+		index.WriteString(stanza(fmt.Sprintf("tool%d", i), "2"))
+
+		seeds = append(seeds, fmt.Sprintf("tool%d", i))
+	}
+
+	index.WriteString(stanza("binutils-common", "2.38-4ubuntu2.14"))
+	index.WriteString(stanza("binutils-aarch64-linux-gnu", "2.38-4ubuntu2.14", "Depends: binutils-common (= 2.38-4ubuntu2.14)"))
+
+	// The installed binutils pins the installed binutils-common and has no
+	// newer version: binutils-common cannot move.
+	c := cacheWithStatus(t, index.String(),
+		installedStanza("binutils-common", "2.38-4ubuntu2.12")+
+			installedStanza("binutils", "2.38-4ubuntu2.12", "Depends: binutils-common (= 2.38-4ubuntu2.12)"))
+
+	_, _, err := c.ResolveDeps(append(seeds, "binutils-aarch64-linux-gnu"))
+
+	var unmet *UnsatisfiedError
+
+	require.ErrorAs(t, err, &unmet)
+	assert.NotErrorIs(t, err, ErrResolveLimit)
+	assert.Contains(t, err.Error(), "binutils-common (= 2.38-4ubuntu2.14)")
 }
 
 func TestVersionsAndLookupSpec(t *testing.T) {
