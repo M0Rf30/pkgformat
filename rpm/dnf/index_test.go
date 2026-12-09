@@ -112,6 +112,33 @@ func TestResolvePrefersNewerNoarchOverOlderHostArch(t *testing.T) {
 	}
 }
 
+func TestResolveFallsBackFromBrokenNoarchToOlderHostArch(t *testing.T) {
+	ix := testIndex(nil,
+		tpkg{name: "core", version: "4.5.4", release: "3", requires: []string{"lib"}},
+		tpkg{name: "core", version: "4.12.10", arch: "noarch", requires: []string{"gone"}},
+		tpkg{name: "core", version: "9.0", arch: "i686"},
+		tpkg{name: "lib", version: "1"},
+		tpkg{name: "app", requires: []string{"core"}},
+	)
+
+	// A dependency falls back to an older build when the newest one cannot
+	// be installed (a package asked for directly does not: best).
+	res, err := ix.Resolve(context.Background(), []string{"app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Unresolved) != 0 {
+		t.Errorf("unresolved %v", res.Unresolved)
+	}
+
+	for _, p := range res.Packages {
+		if p.Name == "core" && (p.Version != "4.5.4" || p.Arch != "x86_64") {
+			t.Errorf("core %s.%s, want 4.5.4.x86_64", p.Version, p.Arch)
+		}
+	}
+}
+
 func TestIndexPriorityHidesOtherRepositories(t *testing.T) {
 	ix := testIndex(nil,
 		tpkg{name: "a", version: "9", priority: 99},
