@@ -2,6 +2,7 @@ package dnf
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +56,59 @@ func TestIndexKeepsEveryVersion(t *testing.T) {
 
 	if ix.Len() != 1 {
 		t.Errorf("Len = %d", ix.Len())
+	}
+}
+
+func TestIndexNoarchCompetesOnVersion(t *testing.T) {
+	ix := testIndex(nil,
+		tpkg{name: "a", version: "4.5.4", release: "3"},
+		tpkg{name: "a", version: "4.12.10", arch: "noarch"},
+		tpkg{name: "a", version: "4.12.9", arch: "noarch"},
+		tpkg{name: "a", version: "9.0", arch: "i686"},
+	)
+
+	var got []string
+	for _, p := range ix.Versions("a") {
+		got = append(got, p.Version+"."+p.Arch)
+	}
+
+	if want := "4.12.10.noarch 4.12.9.noarch 4.5.4.x86_64 9.0.i686"; strings.Join(got, " ") != want {
+		t.Errorf("versions = %v, want %s (noarch competes with the host architecture on version, i686 does not)", got, want)
+	}
+
+	same := testIndex(nil,
+		tpkg{name: "b", version: "2", arch: "noarch"},
+		tpkg{name: "b", version: "2"},
+	)
+
+	if p, _ := same.Lookup("b"); p.Arch != "x86_64" {
+		t.Errorf("b = %v: at the same version the host architecture wins", p)
+	}
+}
+
+func TestResolvePrefersNewerNoarchOverOlderHostArch(t *testing.T) {
+	ix := testIndex(nil,
+		tpkg{name: "core", version: "4.5.4", release: "3", requires: []string{"gone"}},
+		tpkg{name: "core", version: "4.12.10", arch: "noarch", requires: []string{"lib"}},
+		tpkg{name: "lib", version: "1"},
+		tpkg{name: "app", requires: []string{"core"}},
+	)
+
+	for _, seeds := range [][]string{{"core"}, {"app"}} {
+		res, err := ix.Resolve(context.Background(), seeds)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(res.Unresolved) != 0 {
+			t.Errorf("%v: unresolved %v", seeds, res.Unresolved)
+		}
+
+		for _, p := range res.Packages {
+			if p.Name == "core" && p.Version != "4.12.10" {
+				t.Errorf("%v: core %s.%s, want 4.12.10.noarch", seeds, p.Version, p.Arch)
+			}
+		}
 	}
 }
 

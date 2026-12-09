@@ -1232,20 +1232,29 @@ func (s *solver) bestPerName(cands []*Package) []*Package {
 		prio = min(prio, p.Priority)
 	}
 
-	var best []*Package
+	var (
+		names  []string
+		byName = map[string][]*Package{}
+	)
 
 	for _, p := range cands {
 		if p.Priority != prio {
 			continue
 		}
 
-		i := slices.IndexFunc(best, func(b *Package) bool { return b.Name == p.Name })
-		switch {
-		case i < 0:
-			best = append(best, p)
-		case s.ix.compare(p, best[i]) < 0:
-			best[i] = p
+		if _, ok := byName[p.Name]; !ok {
+			names = append(names, p.Name)
 		}
+
+		byName[p.Name] = append(byName[p.Name], p)
+	}
+
+	best := make([]*Package, 0, len(names))
+
+	for _, name := range names {
+		list := byName[name]
+		s.ix.sortSameName(list)
+		best = append(best, list[0])
 	}
 
 	return best
