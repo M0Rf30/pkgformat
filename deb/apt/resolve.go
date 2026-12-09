@@ -879,11 +879,20 @@ func (r *resolution) candidates(rel *deb.Relation, arch string, seed bool) []*pk
 // ":any" one too; a name given to ResolveDeps prefers the architecture it
 // names, then all, then the host's, then the others.
 func (r *resolution) archRank(rel *deb.Relation, arch string, seed bool, p *pkg) int {
-	pa := p.Architecture
-	if pa == "" {
-		pa = archAll
+	return r.archRankOf(rel, arch, seed, archOf(p), p.MultiArch)
+}
+
+// archOf is the architecture of p, all when the control file names none.
+func archOf(p *pkg) string {
+	if p.Architecture == "" {
+		return archAll
 	}
 
+	return p.Architecture
+}
+
+// archRankOf is archRank for a package of architecture pa.
+func (r *resolution) archRankOf(rel *deb.Relation, arch string, seed bool, pa, multiArch string) int {
 	switch {
 	case seed:
 		want := r.native
@@ -912,7 +921,7 @@ func (r *resolution) archRank(rel *deb.Relation, arch string, seed bool, p *pkg)
 		default:
 			return 2
 		}
-	case rel.Arch == "" && pa != arch && strings.EqualFold(p.MultiArch, "foreign"):
+	case rel.Arch == "" && pa != arch && strings.EqualFold(multiArch, "foreign"):
 		if pa == r.native {
 			return 0
 		}
@@ -924,18 +933,44 @@ func (r *resolution) archRank(rel *deb.Relation, arch string, seed bool, p *pkg)
 }
 
 // compareReal orders versions of real packages: by architecture rank, then
-// architecture name, the higher version first.
+// architecture name, the higher version first. Architecture all counts as
+// the host's, as in apt, where both are one package: an older build for the
+// host does not win over a newer all one, or the reverse, on architecture.
 func (r *resolution) compareReal(rel *deb.Relation, arch string, seed bool, a, b *pkg) int {
-	if d := r.archRank(rel, arch, seed, a) - r.archRank(rel, arch, seed, b); d != 0 {
+	if d := r.slotRank(rel, arch, seed, a) - r.slotRank(rel, arch, seed, b); d != 0 {
 		return d
 	}
 
-	if d := strings.Compare(a.Architecture, b.Architecture); d != 0 {
+	if d := strings.Compare(r.installArch(a), r.installArch(b)); d != 0 {
 		return d
 	}
 
-	// Two versions of one architecture differ, so this orders them totally.
-	return deb.CompareVersions(b.Version, a.Version)
+	if d := deb.CompareVersions(b.Version, a.Version); d != 0 {
+		return d
+	}
+
+	// At one version the host's build comes before the all one.
+	return strings.Compare(archOf(b), archOf(a))
+}
+
+// installArch is the architecture p is installed as: the host's for all.
+func (r *resolution) installArch(p *pkg) string {
+	if pa := archOf(p); pa != archAll {
+		return pa
+	}
+
+	return r.native
+}
+
+// slotRank is archRank with all and the host's architecture ranked alike,
+// the better of the two.
+func (r *resolution) slotRank(rel *deb.Relation, arch string, seed bool, p *pkg) int {
+	pa := archOf(p)
+	if pa != archAll && pa != r.native {
+		return r.archRank(rel, arch, seed, p)
+	}
+
+	return min(r.archRankOf(rel, arch, seed, archAll, p.MultiArch), r.archRankOf(rel, arch, seed, r.native, p.MultiArch))
 }
 
 // eachEffective calls fn for every installed or selected version that is the
