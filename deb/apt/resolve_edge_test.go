@@ -169,6 +169,12 @@ func TestResolveAllCompetesWithTheHostOnVersion(t *testing.T) {
 		{name: "a dependency takes a newer host build over an older all one",
 			index: core("1", "all") + core("2", "amd64") + stanza("app", "1", "Depends: core"), seeds: []string{"app"},
 			want: []string{"core:amd64=2", "app:amd64=1"}},
+		{name: "at one version a dependency takes the host build over the all one",
+			index: core("2", "all") + core("2", "amd64") + stanza("app", "1", "Depends: core"), seeds: []string{"app"},
+			want: []string{"core:amd64=2", "app:amd64=1"}},
+		{name: "a seed naming the host architecture takes a newer all build",
+			index: core("1", "amd64") + core("2", "all"), seeds: []string{"core:amd64"},
+			want: []string{"core:all=2"}},
 	})
 }
 

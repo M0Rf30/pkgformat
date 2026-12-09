@@ -188,7 +188,7 @@ type resolution struct {
 	// its own.
 	selAt   map[string]int
 	emitted map[*pkg]int
-	order    []*pkg
+	order   []*pkg
 	// unresolved are the names nothing in the index covers.
 	unresolved []string
 	// neg indexes the selected packages by what they Conflict with or Break;
@@ -856,7 +856,7 @@ func (r *resolution) candidates(rel *deb.Relation, arch string, seed bool) []*pk
 		}
 	}
 
-	slices.SortStableFunc(real, func(a, b *pkg) int { return r.compareReal(rel, arch, seed, a, b) })
+	r.sortReal(real, rel, arch, seed)
 	slices.SortStableFunc(virtual, func(a, b *pkg) int {
 		if d := r.archRank(rel, arch, seed, a) - r.archRank(rel, arch, seed, b); d != 0 {
 			return d
@@ -932,25 +932,48 @@ func (r *resolution) archRankOf(rel *deb.Relation, arch string, seed bool, pa, m
 	}
 }
 
-// compareReal orders versions of real packages: by architecture rank, then
+// sortReal orders versions of real packages: by architecture rank, then
 // architecture name, the higher version first. Architecture all counts as
 // the host's, as in apt, where both are one package: an older build for the
 // host does not win over a newer all one, or the reverse, on architecture.
-func (r *resolution) compareReal(rel *deb.Relation, arch string, seed bool, a, b *pkg) int {
-	if d := r.slotRank(rel, arch, seed, a) - r.slotRank(rel, arch, seed, b); d != 0 {
-		return d
+// The ranks are computed once per package, not per comparison.
+func (r *resolution) sortReal(list []*pkg, rel *deb.Relation, arch string, seed bool) {
+	if len(list) < 2 {
+		return
 	}
 
-	if d := strings.Compare(r.installArch(a), r.installArch(b)); d != 0 {
-		return d
+	type ranked struct {
+		p     *pkg
+		rank  int
+		arch  string // the architecture p is installed as
+		ownAr string // archOf(p)
 	}
 
-	if d := deb.CompareVersions(b.Version, a.Version); d != 0 {
-		return d
+	keys := make([]ranked, len(list))
+	for i, p := range list {
+		keys[i] = ranked{p: p, rank: r.slotRank(rel, arch, seed, p), arch: r.installArch(p), ownAr: archOf(p)}
 	}
 
-	// At one version the host's build comes before the all one.
-	return strings.Compare(archOf(b), archOf(a))
+	slices.SortStableFunc(keys, func(a, b ranked) int {
+		if d := a.rank - b.rank; d != 0 {
+			return d
+		}
+
+		if d := strings.Compare(a.arch, b.arch); d != 0 {
+			return d
+		}
+
+		if d := deb.CompareVersions(b.p.Version, a.p.Version); d != 0 {
+			return d
+		}
+
+		// At one version the host's build comes before the all one.
+		return strings.Compare(b.ownAr, a.ownAr)
+	})
+
+	for i, k := range keys {
+		list[i] = k.p
+	}
 }
 
 // installArch is the architecture p is installed as: the host's for all.
