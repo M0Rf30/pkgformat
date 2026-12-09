@@ -285,6 +285,50 @@ func (ix *Index) compare(a, b *Package) int {
 	return a.seq - b.seq
 }
 
+// sortSameName puts packages of one name in order of preference the way
+// libsolv prunes them: of the architectures other than noarch only the best
+// one present competes, noarch competes with it on version, and compare
+// breaks the ties. Without this an older build for the host architecture
+// would win over a newer noarch build of the same package.
+func (ix *Index) sortSameName(list []*Package) {
+	best := -1
+
+	for _, p := range list {
+		if p.Arch == archNoarch {
+			continue
+		}
+
+		if r, _ := ix.rank(p.Arch); best < 0 || r < best {
+			best = r
+		}
+	}
+
+	// tier is 0 for the packages that compete on version, 1 for the others.
+	tier := func(p *Package) int {
+		if r, _ := ix.rank(p.Arch); p.Arch == archNoarch || r == best {
+			return 0
+		}
+
+		return 1
+	}
+
+	slices.SortStableFunc(list, func(a, b *Package) int {
+		if a.Priority != b.Priority {
+			return a.Priority - b.Priority
+		}
+
+		if ta, tb := tier(a), tier(b); ta != tb {
+			return ta - tb
+		}
+
+		if c := a.Compare(b); c != 0 {
+			return -c
+		}
+
+		return ix.compare(a, b)
+	})
+}
+
 // add queues p, unless the host cannot run its architecture or it belongs to a
 // module stream that is not the default (and its repository does not set
 // module_hotfixes); finalize puts the queue in the index.
@@ -326,7 +370,7 @@ func (ix *Index) finalize() {
 	ix.pending = nil
 
 	for _, list := range ix.names {
-		slices.SortStableFunc(list, ix.compare)
+		ix.sortSameName(list)
 
 		for _, p := range list {
 			ix.index(p)

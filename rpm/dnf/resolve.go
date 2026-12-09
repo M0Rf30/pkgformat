@@ -550,12 +550,30 @@ func (s *solver) replaceObsoleted(a richdep.Atom) {
 
 // installOrOlder installs first, or, when that leaves a requirement unmet or
 // a conflict, the next best version of the same package that does not; when
-// none does, first is installed so that its problems are reported.
+// none does, first is installed so that its problems are reported. The
+// alternatives are the builds that compete with first on version: those of
+// its architecture and noarch ones, and, when first is noarch, those of the
+// best other architecture among the candidates.
 func (s *solver) installOrOlder(cands []*Package, first *Package) *Package {
+	arch := first.Arch
+	if arch == archNoarch {
+		best := -1
+
+		for _, p := range cands {
+			if p.Name != first.Name || p.Arch == archNoarch {
+				continue
+			}
+
+			if r, _ := s.ix.rank(p.Arch); best < 0 || r < best {
+				best, arch = r, p.Arch
+			}
+		}
+	}
+
 	alts := []*Package{first}
 
 	for _, p := range cands {
-		if p != first && p.Name == first.Name && p.Arch == first.Arch && s.installable(p) {
+		if p != first && p.Name == first.Name && (p.Arch == arch || p.Arch == archNoarch) && s.installable(p) {
 			alts = append(alts, p)
 		}
 	}
@@ -566,7 +584,7 @@ func (s *solver) installOrOlder(cands []*Package, first *Package) *Package {
 		return first
 	}
 
-	slices.SortStableFunc(alts[1:], s.ix.compare)
+	s.ix.sortSameName(alts[1:])
 
 	for _, p := range alts {
 		if s.try(func() { s.install(p) }) {
@@ -1232,20 +1250,29 @@ func (s *solver) bestPerName(cands []*Package) []*Package {
 		prio = min(prio, p.Priority)
 	}
 
-	var best []*Package
+	var (
+		names  []string
+		byName = map[string][]*Package{}
+	)
 
 	for _, p := range cands {
 		if p.Priority != prio {
 			continue
 		}
 
-		i := slices.IndexFunc(best, func(b *Package) bool { return b.Name == p.Name })
-		switch {
-		case i < 0:
-			best = append(best, p)
-		case s.ix.compare(p, best[i]) < 0:
-			best[i] = p
+		if _, ok := byName[p.Name]; !ok {
+			names = append(names, p.Name)
 		}
+
+		byName[p.Name] = append(byName[p.Name], p)
+	}
+
+	best := make([]*Package, 0, len(names))
+
+	for _, name := range names {
+		list := byName[name]
+		s.ix.sortSameName(list)
+		best = append(best, list[0])
 	}
 
 	return best
