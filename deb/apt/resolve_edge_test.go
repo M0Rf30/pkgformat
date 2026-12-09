@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -143,6 +144,37 @@ func TestResolveArchitecturePreferences(t *testing.T) {
 			index: stanza("early", "1", "Architecture: amd64", "Multi-Arch: foreign", "Provides: virt") +
 				stanza("late", "1", "Architecture: arm64", "Provides: virt") + app("virt"),
 			seeds: []string{"app:arm64"}, want: []string{"early:amd64=1", "app:arm64=1"}},
+	})
+}
+
+func TestResolveAllCompetesWithTheHostOnVersion(t *testing.T) {
+	t.Parallel()
+
+	core := func(version, arch string, deps ...string) string {
+		f := []string{"Architecture: " + arch}
+		if len(deps) > 0 {
+			f = append(f, "Depends: "+strings.Join(deps, ", "))
+		}
+
+		return stanza("core", version, f...)
+	}
+	index := core("4.5.4-3", "amd64", "gone") + core("4.12.10-1", "all", "lib") + stanza("lib", "1")
+
+	runResolveCases(t, []resolveCase{
+		{name: "a seed takes a newer all build over an older host one",
+			index: index, seeds: []string{"core"}, want: []string{"lib:amd64=1", "core:all=4.12.10-1"}},
+		{name: "a dependency takes a newer all build over an older host one",
+			index: index + stanza("app", "1", "Depends: core"), seeds: []string{"app"},
+			want: []string{"lib:amd64=1", "core:all=4.12.10-1", "app:amd64=1"}},
+		{name: "a dependency takes a newer host build over an older all one",
+			index: core("1", "all") + core("2", "amd64") + stanza("app", "1", "Depends: core"), seeds: []string{"app"},
+			want: []string{"core:amd64=2", "app:amd64=1"}},
+		{name: "at one version a dependency takes the host build over the all one",
+			index: core("2", "all") + core("2", "amd64") + stanza("app", "1", "Depends: core"), seeds: []string{"app"},
+			want: []string{"core:amd64=2", "app:amd64=1"}},
+		{name: "a seed naming the host architecture takes a newer all build",
+			index: core("1", "amd64") + core("2", "all"), seeds: []string{"core:amd64"},
+			want: []string{"core:all=2"}},
 	})
 }
 
