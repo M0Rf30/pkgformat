@@ -1,8 +1,8 @@
 # Paths TruffleHog skips, one regular expression per line.
-# These fixtures hold dummy user:password URIs on unreachable hosts, which the
-# scheduled full-history scan reports as "unknown".
+# Fixtures hold package checksums, a test signing key and dummy user:password
+# URIs. The scheduled full-history scan reports them as "unknown" whenever the
+# service that would verify them is unreachable or answers unexpectedly.
+(^|/)testdata/
 ^deb/apt/example_sources_test\.go$
 ^deb/apt/fuzz_sources_test\.go$
 ^deb/apt/sources_uri_test\.go$
-^deb/apt/testdata/sources/listnames/container\.sh$
-^deb/apt/testdata/sources/listnames/expected\.tsv$
