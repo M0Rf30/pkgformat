@@ -1,0 +1,8 @@
+# Paths TruffleHog skips, one regular expression per line.
+# These fixtures hold dummy user:password URIs on unreachable hosts, which the
+# scheduled full-history scan reports as "unknown".
+^deb/apt/example_sources_test\.go$
+^deb/apt/fuzz_sources_test\.go$
+^deb/apt/sources_uri_test\.go$
+^deb/apt/testdata/sources/listnames/container\.sh$
+^deb/apt/testdata/sources/listnames/expected\.tsv$
