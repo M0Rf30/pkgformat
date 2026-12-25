@@ -222,10 +222,10 @@ func (db *InstalledDB) Close() error {
 
 // Packages iterates over the installed packages in the order of the database.
 // A record that is not valid is skipped and reported at debug level to
-// [InstalledOptions.Logger]: a missing P, V or A line, a repeated field, a
-// value that is not valid, a path that climbs out of the root, a package with
-// more than [InstalledOptions.MaxFiles] file records. The iteration ends with
-// an error when the file is over its limits, cannot be read, or when ctx is
+// [InstalledOptions.Logger]: a missing P, V or A line, a repeated field
+// that is not a list, a value that is not valid, a path that climbs out of the
+// root, a package with more than [InstalledOptions.MaxFiles] file records. The
+// iteration ends with an error when the file is over its limits, cannot be read, or when ctx is
 // done; the error is the last pair it yields. Stopping early releases
 // everything.
 func (db *InstalledDB) Packages(ctx context.Context) iter.Seq2[*InstalledPackage, error] {
@@ -367,7 +367,7 @@ func (s *installedStanza) add(line []byte) {
 	case 'F', 'R', 'a', 'M', 'Z':
 		s.bad = s.addFileLine(line[0], val)
 	case 'r':
-		s.pkg.Replaces = strings.Fields(val)
+		s.pkg.Replaces = joinTokens(s.pkg.Replaces, strings.Fields(val))
 	case 'q':
 		n, ok := parseCount(val)
 		if !ok || n > maxProviderPrio {

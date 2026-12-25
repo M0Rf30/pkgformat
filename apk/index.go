@@ -452,7 +452,8 @@ func scanLines(data []byte, atEOF bool) (int, []byte, error) {
 var errIndexLine = errors.New("bad index line")
 
 // add stores one "X:value" line. Unknown letters are ignored; a known letter
-// may appear once per entry.
+// may appear once per entry, except the lists: a long one is split over several
+// lines, which are joined.
 func (s *stanza) add(line []byte) error {
 	if len(line) < 2 || line[1] != ':' {
 		return fmt.Errorf("%w: not of the form X:value", errIndexLine)
@@ -471,7 +472,7 @@ func (s *stanza) add(line []byte) error {
 		return nil
 	}
 
-	if s.seen[key] {
+	if s.seen[key] && !isIndexList(key) {
 		return fmt.Errorf("%w: field %c appears twice", errIndexLine, key)
 	}
 
@@ -515,17 +516,32 @@ func (p *Package) setIndexField(key byte, val string) (bool, error) {
 	return true, nil
 }
 
+// isIndexList reports whether key is a field setIndexList stores.
+func isIndexList(key byte) bool {
+	return key == 'D' || key == 'p' || key == 'i'
+}
+
+// setIndexList adds the tokens of one line to a list field.
 func (p *Package) setIndexList(key byte, val string) {
 	tokens := strings.Fields(val)
 
 	switch key {
 	case 'D':
-		p.Depends = tokens
+		p.Depends = joinTokens(p.Depends, tokens)
 	case 'p':
-		p.Provides = tokens
+		p.Provides = joinTokens(p.Provides, tokens)
 	default:
-		p.InstallIf = tokens
+		p.InstallIf = joinTokens(p.InstallIf, tokens)
 	}
+}
+
+// joinTokens appends tokens to list, without a copy for the first line.
+func joinTokens(list, tokens []string) []string {
+	if list == nil {
+		return tokens
+	}
+
+	return append(list, tokens...)
 }
 
 func (p *Package) setIndexNumber(key byte, val string) error {

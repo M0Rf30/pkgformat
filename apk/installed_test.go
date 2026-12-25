@@ -299,7 +299,7 @@ func TestInstalledSkipsInvalidRecords(t *testing.T) {
 		"P:badq\nV:1\nA:noarch\nq:x\n\n" +
 		"P:ctrl\nV:1\nA:noarch\nC:Q1\x01\n\n" +
 		"P:longname" + strings.Repeat("x", 200) + "\nV:1\nA:noarch\n\n" +
-		"\n\n\n" + rec("good2") + "p:so:x=1 cmd:y\nr:old-pkg\nq:5\n"
+		"\n\n\n" + rec("good2") + "p:so:x=1\nr:old-pkg\np:cmd:y\nr:older-pkg\nq:5\n"
 
 	var buf bytes.Buffer
 
@@ -313,7 +313,7 @@ func TestInstalledSkipsInvalidRecords(t *testing.T) {
 	assert.Equal(t, "good2", pkgs[1].Name)
 	assert.Equal(t, []string{"usr/a"}, pkgs[0].FilePaths())
 	assert.Equal(t, []string{"so:x=1", "cmd:y"}, pkgs[1].Provides)
-	assert.Equal(t, []string{"old-pkg"}, pkgs[1].Replaces)
+	assert.Equal(t, []string{"old-pkg", "older-pkg"}, pkgs[1].Replaces)
 	assert.Equal(t, 5, pkgs[1].ReplacesPriority)
 	assert.Contains(t, buf.String(), "skipping an installed record")
 }
