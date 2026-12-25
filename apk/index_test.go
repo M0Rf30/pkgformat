@@ -233,6 +233,23 @@ func TestParseIndex_leniency(t *testing.T) {
 		}
 	})
 
+	t.Run("lists split over several lines are joined", func(t *testing.T) {
+		text := minimalStanza + "p:a b\nD:x\np:c\ni:m\nD:y z\ni:n\n\n" +
+			strings.Replace(minimalStanza, "P:min", "P:next", 1) + "p:d\n\n"
+
+		got, err := ParseIndex(strings.NewReader(text))
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+
+		if !reflect.DeepEqual(got[0].Provides, []string{"a", "b", "c"}) ||
+			!reflect.DeepEqual(got[0].Depends, []string{"x", "y", "z"}) ||
+			!reflect.DeepEqual(got[0].InstallIf, []string{"m", "n"}) ||
+			!reflect.DeepEqual(got[1].Provides, []string{"d"}) {
+			t.Fatalf("got %+v", got)
+		}
+	})
+
 	t.Run("tabs separate list entries", func(t *testing.T) {
 		text := "C:Q1tsk11PPHsiD6A4YTofnBtWslWoY=\nP:min\nV:1\nA:noarch\nD:a\tb  c\n\n"
 
@@ -261,7 +278,6 @@ func TestParseIndex_invalid(t *testing.T) {
 		{"key longer than one letter", minimalStanza + "PP:x\n", "not of the form"},
 		{"duplicate P", minimalStanza + "P:other\n", "appears twice"},
 		{"duplicate C", minimalStanza + "C:Q1tsk11PPHsiD6A4YTofnBtWslWoY=\n", "appears twice"},
-		{"duplicate D", minimalStanza + "D:a\nD:b\n", "appears twice"},
 		{"duplicate T", minimalStanza + "T:a\nT:b\n", "appears twice"},
 		{"bad checksum", "C:Q1short\nP:min\nV:1\nA:noarch\n", "checksum"},
 		{"checksum without Q1", "C:ZZtsk11PPHsiD6A4YTofnBtWslWoY=\nP:min\nV:1\nA:noarch\n", "checksum"},
@@ -278,6 +294,7 @@ func TestParseIndex_invalid(t *testing.T) {
 		{"long dependency", minimalStanza + "D:" + strings.Repeat("d", 257) + "\n", "depend"},
 		{"control character in a list", minimalStanza + "p:a\x01b\n", "provides"},
 		{"invalid UTF-8 in a list", minimalStanza + "i:a\xffb\n", "install_if"},
+		{"too many dependencies over two lines", minimalStanza + strings.Repeat("D:"+strings.Repeat("d ", maxTokens/2+1)+"\n", 2), "depend"},
 		{"too many dependencies", minimalStanza + "D:" + strings.Repeat("d ", maxTokens+1) + "\n", "depend"},
 	}
 
