@@ -160,6 +160,11 @@ func ParseOptionalDep(s string) (OptionalDep, error) {
 		return OptionalDep{}, err
 	}
 
+	// String could not tell such a colon from the description separator.
+	if strings.HasSuffix(d.Version, ":") {
+		return OptionalDep{}, fmt.Errorf("%w: %q", ErrInvalidDependency, s)
+	}
+
 	if len(desc) > maxOptionalDescLen {
 		return OptionalDep{}, fmt.Errorf("%w: description too long", ErrInvalidDependency)
 	}

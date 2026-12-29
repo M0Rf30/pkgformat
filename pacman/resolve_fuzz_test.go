@@ -7,7 +7,7 @@ import (
 )
 
 func FuzzParseOptionalDep(f *testing.F) {
-	for _, s := range []string{"nice: a nice extra", "lib>=2: x: y", "name", "name:", ": x", "a b", "x=1:2-3: desc"} {
+	for _, s := range []string{"nice: a nice extra", "lib>=2: x: y", "name", "name:", ": x", "a b", "x=1:2-3: desc", "0=::", "a=1::: d"} {
 		f.Add(s)
 	}
 
