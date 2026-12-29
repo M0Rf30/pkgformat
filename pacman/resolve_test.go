@@ -55,7 +55,7 @@ func TestParseOptionalDep(t *testing.T) {
 		}
 	}
 
-	for _, in := range []string{"", ": no name", "a b: c", "x>=: d", "a/b: c", "x: " + strings.Repeat("d", maxOptionalDescLen+1)} {
+	for _, in := range []string{"", ": no name", "a b: c", "x>=: d", "x=::", "x=1::: d", "a/b: c", "x: " + strings.Repeat("d", maxOptionalDescLen+1)} {
 		if _, err := ParseOptionalDep(in); !errors.Is(err, ErrInvalidDependency) {
 			t.Errorf("ParseOptionalDep(%q) err = %v", in[:min(len(in), 20)], err)
 		}
